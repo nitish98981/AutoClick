@@ -1,6 +1,7 @@
 package com.autoclick.app
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -21,15 +22,29 @@ class AutoClickService : AccessibilityService() {
     private val targets = listOf("claim", "get", "back")
     private var lastClick = 0L
 
-    @Volatile
-    private var paused = false
+    companion object {
+        // ScreenCaptureService bhi ye dono use karti hai
+        @Volatile
+        var paused = false
+
+        @Volatile
+        var instance: AutoClickService? = null
+    }
 
     private var wm: WindowManager? = null
     private var overlay: ControlView? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         showOverlay()
+    }
+
+    /** Screen par (x, y) jagah tap karo (icon detection ke liye) */
+    fun tapAt(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -133,11 +148,13 @@ class AutoClickService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        instance = null
         removeOverlay()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        instance = null
         removeOverlay()
         super.onDestroy()
     }
