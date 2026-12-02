@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
@@ -33,21 +34,27 @@ class AutoClickService : AccessibilityService() {
         @Volatile
         var instance: AutoClickService? = null
 
-        private const val POLL_MS = 1000L      // har 1 sec screen dobara check
-        private const val CLICK_GAP_MS = 1200L // do clicks ke beech gap
-        private const val NEAR_DP = 70f        // X ke kitna paas chhodne par remove ho
+        private const val POLL_MS = 700L       // har 0.7 sec text buttons check
+        private const val CLICK_GAP_MS = 1200L // do text clicks ke beech gap
+        private const val NEAR_DP = 70f        // X ke kitna paas chhodne par hat jaye
+        private const val PREFS = "autoclick"
+        private const val KEY_HIDDEN = "icon_hidden"
     }
 
     private val main = Handler(Looper.getMainLooper())
 
-    // Screen me kuch change na ho tab bhi bar-bar check karta rahe
+    // Text scan alag thread par: main thread (button / touch) kabhi atakta nahi
+    private var scanThread: HandlerThread? = null
+    private var scanHandler: Handler? = null
+
     private val poller = object : Runnable {
         override fun run() {
             try {
                 scanTexts()
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
             }
-            main.postDelayed(this, POLL_MS)
+            main.post { overlay?.setDetecting(ScreenCaptureService.running) }
+            scanHandler?.postDelayed(this, POLL_MS)
         }
     }
 
@@ -55,26 +62,38 @@ class AutoClickService : AccessibilityService() {
     private var overlay: ControlView? = null
     private var target: TargetView? = null
 
+    private fun prefs() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun setHidden(h: Boolean) = prefs().edit().putBoolean(KEY_HIDDEN, h).apply()
+    private fun isHidden() = prefs().getBoolean(KEY_HIDDEN, false)
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        showOverlay()
-        main.removeCallbacks(poller)
-        main.postDelayed(poller, POLL_MS)
+        // Agar tumne X se button hata diya tha, to restart ke baad bhi wapas nahi aayega
+        if (!isHidden()) attachOverlay()
+
+        if (scanThread == null) {
+            scanThread = HandlerThread("text-scan").also { it.start() }
+            scanHandler = Handler(scanThread!!.looper)
+        }
+        scanHandler?.removeCallbacks(poller)
+        scanHandler?.postDelayed(poller, POLL_MS)
     }
 
     /** Screen par (x, y) jagah tap karo (icon detection ke liye) */
     fun tapAt(x: Float, y: Float) {
         main.post {
-            val path = Path().apply { moveTo(x, y) }
-            val stroke = GestureDescription.StrokeDescription(path, 0, 60)
-            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+            try {
+                val path = Path().apply { moveTo(x, y) }
+                val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+                dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+            } catch (e: Exception) {
+            }
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        scanTexts()
-    }
+    // Har event par scan nahi karte (isse phone atakta tha). Poller har 0.7 sec khud dekhta hai.
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     private fun scanTexts() {
         if (paused) return // pause hai to kuch mat karo
@@ -111,8 +130,13 @@ class AutoClickService : AccessibilityService() {
 
     // ---------- Floating Play/Pause button ----------
 
-    /** Floating button dikhao (MainActivity se bhi call hota hai) */
+    /** Floating button wapas dikhao (MainActivity ke button se) */
     fun showOverlay() {
+        setHidden(false)
+        attachOverlay()
+    }
+
+    private fun attachOverlay() {
         if (overlay != null) return
         val manager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         wm = manager
@@ -120,6 +144,7 @@ class AutoClickService : AccessibilityService() {
         val size = (56 * resources.displayMetrics.density).toInt()
         val view = ControlView(this)
         view.setPaused(paused)
+        view.setDetecting(ScreenCaptureService.running)
 
         val lp = WindowManager.LayoutParams(
             size, size,
@@ -164,9 +189,10 @@ class AutoClickService : AccessibilityService() {
                         val near = moved && isNearTarget(v)
                         hideTarget()
                         if (near) {
-                            // X par chhoda -> button hata do, aur normal chalne do
+                            // X par chhoda -> button hata do (restart ke baad bhi wapas nahi aayega)
                             main.post {
                                 paused = false
+                                setHidden(true)
                                 removeOverlay()
                             }
                         } else if (!moved && e.action == MotionEvent.ACTION_UP) {
@@ -232,17 +258,22 @@ class AutoClickService : AccessibilityService() {
         overlay = null
     }
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
+    private fun cleanup() {
         instance = null
-        main.removeCallbacks(poller)
+        scanHandler?.removeCallbacks(poller)
+        scanThread?.quitSafely()
+        scanThread = null
+        scanHandler = null
         removeOverlay()
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        cleanup()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        instance = null
-        main.removeCallbacks(poller)
-        removeOverlay()
+        cleanup()
         super.onDestroy()
     }
 
@@ -250,14 +281,27 @@ class AutoClickService : AccessibilityService() {
 }
 
 // Green circle + pause bars = chal raha hai. Red circle + play triangle = paused.
+// Narangi ring = icon detection (screen capture) band hai, sirf text buttons chal rahe hain.
 private class ControlView(ctx: Context) : View(ctx) {
     private var paused = false
+    private var detecting = false
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFA000")
+        style = Paint.Style.STROKE
+    }
 
     fun setPaused(p: Boolean) {
         paused = p
         invalidate()
+    }
+
+    fun setDetecting(d: Boolean) {
+        if (d != detecting) {
+            detecting = d
+            invalidate()
+        }
     }
 
     override fun onDraw(c: Canvas) {
@@ -266,6 +310,11 @@ private class ControlView(ctx: Context) : View(ctx) {
         bg.color = if (paused) Color.parseColor("#D32F2F") else Color.parseColor("#2E7D32")
         bg.alpha = 220
         c.drawCircle(w / 2, h / 2, w / 2, bg)
+
+        if (!detecting) {
+            ring.strokeWidth = w * 0.08f
+            c.drawCircle(w / 2, h / 2, w / 2 - ring.strokeWidth / 2, ring)
+        }
 
         if (paused) {
             val tri = Path().apply {

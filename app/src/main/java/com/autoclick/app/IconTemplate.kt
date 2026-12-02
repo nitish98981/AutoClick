@@ -19,40 +19,46 @@ class IconTemplate(
     private val offX: IntArray,
     private val offY: IntArray
 ) {
+    // Bade templates par har 2 pixel par check karte hain (2x tez), chhote par har pixel
+    private val stp = if (w * h > 1500) 2 else 1
+
     /** Screen ke "min(R,G,B)" map me icon dhundo. Mil jaye to [x, y] (center) lautao. */
     fun find(m: ByteArray, sw: Int, sh: Int): IntArray? {
         if (w > sw || h > sh || onX.isEmpty()) return null
         val maxOnMiss = (onX.size * (1f - ON_MIN)).toInt()
         val maxOffMiss = (offX.size * (1f - OFF_MIN)).toInt()
+        val firstOn = onY[0] * sw + onX[0]
 
-        for (y in 0..(sh - h)) {
-            for (x in 0..(sw - w)) {
+        for (y in 0..(sh - h) step stp) {
+            for (x in 0..(sw - w) step stp) {
                 // quick check: pehla ON point safed hona chahiye
-                if ((m[(y + onY[0]) * sw + x + onX[0]].toInt() and 0xFF) < SCREEN_ON) continue
-
-                var miss = 0
-                var ok = true
-                for (i in onX.indices) {
-                    val v = m[(y + onY[i]) * sw + x + onX[i]].toInt() and 0xFF
-                    if (v < SCREEN_ON) {
-                        miss++
-                        if (miss > maxOnMiss) { ok = false; break }
-                    }
+                if ((m[y * sw + x + firstOn].toInt() and 0xFF) < SCREEN_ON) continue
+                if (matchAt(m, sw, x, y, maxOnMiss, maxOffMiss)) {
+                    return intArrayOf(x + w / 2, y + h / 2)
                 }
-                if (!ok) continue
-
-                var offMiss = 0
-                for (i in offX.indices) {
-                    val v = m[(y + offY[i]) * sw + x + offX[i]].toInt() and 0xFF
-                    if (v > SCREEN_OFF) {
-                        offMiss++
-                        if (offMiss > maxOffMiss) { ok = false; break }
-                    }
-                }
-                if (ok) return intArrayOf(x + w / 2, y + h / 2)
             }
         }
         return null
+    }
+
+    private fun matchAt(m: ByteArray, sw: Int, x: Int, y: Int, maxOnMiss: Int, maxOffMiss: Int): Boolean {
+        var miss = 0
+        for (i in onX.indices) {
+            val v = m[(y + onY[i]) * sw + x + onX[i]].toInt() and 0xFF
+            if (v < SCREEN_ON) {
+                miss++
+                if (miss > maxOnMiss) return false
+            }
+        }
+        var offMiss = 0
+        for (i in offX.indices) {
+            val v = m[(y + offY[i]) * sw + x + offX[i]].toInt() and 0xFF
+            if (v > SCREEN_OFF) {
+                offMiss++
+                if (offMiss > maxOffMiss) return false
+            }
+        }
+        return true
     }
 
     companion object {

@@ -4,17 +4,29 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
 
     private val reqCapture = 1001
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun label(text: String) = TextView(this).apply { this.text = text }
+
+    private fun button(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        setOnClickListener { onClick() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,52 +37,56 @@ class MainActivity : Activity() {
             setPadding(pad, pad, pad, pad)
         }
 
-        root.addView(TextView(this).apply {
-            text = "Step 1: Accessibility ON karo (Claim / Get / Back + tap ke liye zaroori)"
-        })
-        root.addView(Button(this).apply {
-            text = "Accessibility Settings kholo"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
+        root.addView(label("Step 1: Accessibility ON karo (text buttons + tap ke liye zaroori)"))
+        root.addView(button("Accessibility Settings kholo") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
 
-        root.addView(TextView(this).apply {
-            text = "\nStep 2: Icon detection (Close X / Skip / Collect)"
+        root.addView(label("\nStep 2: Icon detection (X / Skip / Collect / Play / Close / peela gola)"))
+        root.addView(button("Icon detection START") {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
         })
-        root.addView(Button(this).apply {
-            text = "Icon detection START"
-            setOnClickListener {
-                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
-            }
+        root.addView(button("Icon detection STOP") {
+            startService(
+                Intent(this, ScreenCaptureService::class.java)
+                    .setAction(ScreenCaptureService.ACTION_STOP)
+            )
         })
-        root.addView(Button(this).apply {
-            text = "Icon detection STOP"
-            setOnClickListener {
-                startService(
-                    Intent(this@MainActivity, ScreenCaptureService::class.java)
-                        .setAction(ScreenCaptureService.ACTION_STOP)
+
+        root.addView(label("\nFloating button hata diya? Wapas laao:"))
+        root.addView(button("Floating button dikhao") {
+            val svc = AutoClickService.instance
+            if (svc == null) toast("Pehle Accessibility ON karo") else svc.showOverlay()
+        })
+
+        root.addView(label("\nAtakne / ruk jaane se bachne ke liye (ek baar kar do):"))
+        root.addView(button("Battery optimization hatao") {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) {
+                toast("Pehle se hata hua hai")
+            } else {
+                startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                        .setData(Uri.parse("package:$packageName"))
                 )
             }
         })
 
-        root.addView(TextView(this).apply {
-            text = "\nFloating button hata diya? Wapas laao:"
-        })
-        root.addView(Button(this).apply {
-            text = "Floating button dikhao"
-            setOnClickListener {
-                val svc = AutoClickService.instance
-                if (svc == null) {
-                    Toast.makeText(this@MainActivity, "Pehle Accessibility ON karo", Toast.LENGTH_SHORT).show()
-                } else {
-                    svc.showOverlay()
-                }
+        root.addView(label("\nPoora band karna hai? (dobara chalane ke liye Accessibility ON karna padega)"))
+        root.addView(button("Poora band karo") {
+            startService(
+                Intent(this, ScreenCaptureService::class.java)
+                    .setAction(ScreenCaptureService.ACTION_STOP)
+            )
+            try {
+                AutoClickService.instance?.disableSelf()
+            } catch (e: Exception) {
             }
+            toast("AutoClick band ho gaya")
         })
 
-        setContentView(root)
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     @Suppress("DEPRECATION")
