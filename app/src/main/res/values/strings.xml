@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AutoClick</string>
+    <string name="service_desc">Screen padhkar Claim, Get aur Back buttons par auto click karta hai</string>
+</resources>
