@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
@@ -51,6 +52,21 @@ class MainActivity : Activity() {
                     Intent(this@MainActivity, ScreenCaptureService::class.java)
                         .setAction(ScreenCaptureService.ACTION_STOP)
                 )
+            }
+        })
+
+        root.addView(TextView(this).apply {
+            text = "\nFloating button hata diya? Wapas laao:"
+        })
+        root.addView(Button(this).apply {
+            text = "Floating button dikhao"
+            setOnClickListener {
+                val svc = AutoClickService.instance
+                if (svc == null) {
+                    Toast.makeText(this@MainActivity, "Pehle Accessibility ON karo", Toast.LENGTH_SHORT).show()
+                } else {
+                    svc.showOverlay()
+                }
             }
         })
 

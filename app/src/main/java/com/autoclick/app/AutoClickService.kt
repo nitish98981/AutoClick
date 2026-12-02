@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -15,10 +17,11 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 class AutoClickService : AccessibilityService() {
 
-    // Jin buttons par click karna hai (lowercase me likho)
+    // Jin text buttons par click karna hai (lowercase me likho)
     private val targets = listOf("claim", "get", "back")
     private var lastClick = 0L
 
@@ -29,29 +32,55 @@ class AutoClickService : AccessibilityService() {
 
         @Volatile
         var instance: AutoClickService? = null
+
+        private const val POLL_MS = 1000L      // har 1 sec screen dobara check
+        private const val CLICK_GAP_MS = 1200L // do clicks ke beech gap
+        private const val NEAR_DP = 70f        // X ke kitna paas chhodne par remove ho
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+
+    // Screen me kuch change na ho tab bhi bar-bar check karta rahe
+    private val poller = object : Runnable {
+        override fun run() {
+            try {
+                scanTexts()
+            } catch (e: Exception) {
+            }
+            main.postDelayed(this, POLL_MS)
+        }
     }
 
     private var wm: WindowManager? = null
     private var overlay: ControlView? = null
+    private var target: TargetView? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         showOverlay()
+        main.removeCallbacks(poller)
+        main.postDelayed(poller, POLL_MS)
     }
 
     /** Screen par (x, y) jagah tap karo (icon detection ke liye) */
     fun tapAt(x: Float, y: Float) {
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        main.post {
+            val path = Path().apply { moveTo(x, y) }
+            val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        scanTexts()
+    }
+
+    private fun scanTexts() {
         if (paused) return // pause hai to kuch mat karo
 
         val now = System.currentTimeMillis()
-        if (now - lastClick < 1500) return
+        if (now - lastClick < CLICK_GAP_MS) return
         val root = rootInActiveWindow ?: return
 
         for (t in targets) {
@@ -82,13 +111,15 @@ class AutoClickService : AccessibilityService() {
 
     // ---------- Floating Play/Pause button ----------
 
-    private fun showOverlay() {
+    /** Floating button dikhao (MainActivity se bhi call hota hai) */
+    fun showOverlay() {
         if (overlay != null) return
         val manager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         wm = manager
 
         val size = (56 * resources.displayMetrics.density).toInt()
         val view = ControlView(this)
+        view.setPaused(paused)
 
         val lp = WindowManager.LayoutParams(
             size, size,
@@ -122,13 +153,23 @@ class AutoClickService : AccessibilityService() {
                         val dy = e.rawY - touchY
                         if (abs(dx) > 10 || abs(dy) > 10) moved = true
                         if (moved) {
+                            if (target == null) showTarget()
                             lp.x = startX + dx.toInt()
                             lp.y = startY + dy.toInt()
                             manager.updateViewLayout(v, lp)
+                            target?.setActive(isNearTarget(v))
                         }
                     }
-                    MotionEvent.ACTION_UP -> {
-                        if (!moved) {
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val near = moved && isNearTarget(v)
+                        hideTarget()
+                        if (near) {
+                            // X par chhoda -> button hata do, aur normal chalne do
+                            main.post {
+                                paused = false
+                                removeOverlay()
+                            }
+                        } else if (!moved && e.action == MotionEvent.ACTION_UP) {
                             paused = !paused
                             view.setPaused(paused)
                         }
@@ -142,19 +183,65 @@ class AutoClickService : AccessibilityService() {
         overlay = view
     }
 
+    // Drag karte waqt neeche dikhne wala X (hatane ke liye)
+    private fun showTarget() {
+        val manager = wm ?: return
+        val d = resources.displayMetrics.density
+        val size = (72 * d).toInt()
+        val v = TargetView(this)
+        val lp = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        lp.y = (56 * d).toInt()
+        manager.addView(v, lp)
+        target = v
+    }
+
+    private fun hideTarget() {
+        try {
+            target?.let { wm?.removeView(it) }
+        } catch (e: Exception) {
+        }
+        target = null
+    }
+
+    private fun isNearTarget(button: View): Boolean {
+        val t = target ?: return false
+        if (t.width == 0 || button.width == 0) return false
+        val a = IntArray(2)
+        val b = IntArray(2)
+        button.getLocationOnScreen(a)
+        t.getLocationOnScreen(b)
+        val dx = (a[0] + button.width / 2f) - (b[0] + t.width / 2f)
+        val dy = (a[1] + button.height / 2f) - (b[1] + t.height / 2f)
+        return sqrt(dx * dx + dy * dy) < NEAR_DP * resources.displayMetrics.density
+    }
+
     private fun removeOverlay() {
-        overlay?.let { wm?.removeView(it) }
+        hideTarget()
+        try {
+            overlay?.let { wm?.removeView(it) }
+        } catch (e: Exception) {
+        }
         overlay = null
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         instance = null
+        main.removeCallbacks(poller)
         removeOverlay()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         instance = null
+        main.removeCallbacks(poller)
         removeOverlay()
         super.onDestroy()
     }
@@ -192,5 +279,36 @@ private class ControlView(ctx: Context) : View(ctx) {
             c.drawRect(w * 0.32f, h * 0.28f, w * 0.45f, h * 0.72f, fg)
             c.drawRect(w * 0.55f, h * 0.28f, w * 0.68f, h * 0.72f, fg)
         }
+    }
+}
+
+// Neeche dikhne wala X: button isi par chhodo to wo hat jayega
+private class TargetView(ctx: Context) : View(ctx) {
+    private var active = false
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    fun setActive(a: Boolean) {
+        if (a != active) {
+            active = a
+            invalidate()
+        }
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val r = if (active) w / 2 else w * 0.42f
+        bg.color = if (active) Color.parseColor("#D32F2F") else Color.parseColor("#424242")
+        bg.alpha = 230
+        c.drawCircle(w / 2, h / 2, r, bg)
+        fg.strokeWidth = w * 0.07f
+        val d = w * 0.17f
+        c.drawLine(w / 2 - d, h / 2 - d, w / 2 + d, h / 2 + d, fg)
+        c.drawLine(w / 2 + d, h / 2 - d, w / 2 - d, h / 2 + d, fg)
     }
 }

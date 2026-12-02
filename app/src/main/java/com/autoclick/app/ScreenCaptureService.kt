@@ -36,6 +36,8 @@ class ScreenCaptureService : Service() {
     private var height = 0
     private var dpi = 0
     private var minMap: ByteArray? = null
+    private var mapW = 0
+    private var mapH = 0
     private var templates: List<IconTemplate> = emptyList()
     private var lastTap = 0L
 
@@ -111,7 +113,7 @@ class ScreenCaptureService : Service() {
         // Templates ek baar load karo (3 scale: thoda chhota, original, thoda bada)
         val scales = floatArrayOf(1.0f, 0.9f, 1.12f)
         val list = ArrayList<IconTemplate>()
-        for (name in listOf("icon_close.png", "icon_skip.png", "icon_collect.png")) {
+        for (name in listOf("icon_close.png", "icon_skip.png", "icon_collect.png", "icon_play.png", "icon_close_text.png")) {
             list.addAll(IconTemplate.load(this, name, scales))
         }
         templates = list
@@ -149,56 +151,67 @@ class ScreenCaptureService : Service() {
         reader = r
         old?.close()
         minMap = null
+        mapW = 0
+        mapH = 0
     }
 
     private fun scanOnce() {
         syncSizeIfRotated()
         val r = reader ?: return
-        val img = r.acquireLatestImage() ?: return
-        try {
-            if (AutoClickService.paused) return // pause hai to sirf frame chhod do
 
-            val w = img.width
-            val h = img.height
-            val plane = img.planes[0]
-            val buf = plane.buffer
-            val rowStride = plane.rowStride
-            val pixStride = plane.pixelStride
+        // Screen jab tak badle nahi, naya frame nahi aata. Isliye naya frame mile to
+        // map update karo, warna pichla frame dobara use karke phir se dhundo.
+        val img = r.acquireLatestImage()
+        if (img != null) {
+            try {
+                val w = img.width
+                val h = img.height
+                val plane = img.planes[0]
+                val buf = plane.buffer
+                val rowStride = plane.rowStride
+                val pixStride = plane.pixelStride
 
-            var m = minMap
-            if (m == null || m.size != w * h) {
-                m = ByteArray(w * h)
-                minMap = m
-            }
-
-            // Har pixel ka min(R,G,B) nikaalo: safed pixel = bada number
-            val row = ByteArray(rowStride)
-            for (y in 0 until h) {
-                buf.position(y * rowStride)
-                val len = minOf(rowStride, buf.remaining())
-                buf.get(row, 0, len)
-                var i = 0
-                val base = y * w
-                for (x in 0 until w) {
-                    val rr = row[i].toInt() and 0xFF
-                    val gg = row[i + 1].toInt() and 0xFF
-                    val bb = row[i + 2].toInt() and 0xFF
-                    m[base + x] = minOf(rr, minOf(gg, bb)).toByte()
-                    i += pixStride
+                var m = minMap
+                if (m == null || m.size != w * h) {
+                    m = ByteArray(w * h)
+                    minMap = m
                 }
-            }
+                mapW = w
+                mapH = h
 
-            val now = System.currentTimeMillis()
-            if (now - lastTap < COOLDOWN_MS) return
-
-            for (t in templates) {
-                val hit = t.find(m, w, h) ?: continue
-                AutoClickService.instance?.tapAt(hit[0].toFloat(), hit[1].toFloat())
-                lastTap = now
-                break
+                // Har pixel ka min(R,G,B) nikaalo: safed pixel = bada number
+                val row = ByteArray(rowStride)
+                for (y in 0 until h) {
+                    buf.position(y * rowStride)
+                    val len = minOf(rowStride, buf.remaining())
+                    buf.get(row, 0, len)
+                    var i = 0
+                    val base = y * w
+                    for (x in 0 until w) {
+                        val rr = row[i].toInt() and 0xFF
+                        val gg = row[i + 1].toInt() and 0xFF
+                        val bb = row[i + 2].toInt() and 0xFF
+                        m[base + x] = minOf(rr, minOf(gg, bb)).toByte()
+                        i += pixStride
+                    }
+                }
+            } finally {
+                img.close()
             }
-        } finally {
-            img.close()
+        }
+
+        val m = minMap ?: return
+        if (mapW == 0 || mapH == 0) return
+        if (AutoClickService.paused) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastTap < COOLDOWN_MS) return
+
+        for (t in templates) {
+            val hit = t.find(m, mapW, mapH) ?: continue
+            AutoClickService.instance?.tapAt(hit[0].toFloat(), hit[1].toFloat())
+            lastTap = now
+            break
         }
     }
 
